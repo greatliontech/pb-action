@@ -1,0 +1,98 @@
+name: "pb"
+description: "Install pb, cache PBCACHE, and run Protobuf formatting, dependency verification, rule tests, lint/breaking checks, and codegen."
+author: "Great Lion Tech"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  version:
+    description: "pb release version tag to install (for example 'v0.14.1' or 'latest'). Ignored when pb-path is set."
+    required: false
+    default: "latest"
+  pb-path:
+    description: "Explicit path (absolute or relative to GITHUB_WORKSPACE) to a pre-installed pb executable (skips GitHub Release download)."
+    required: false
+    default: ""
+  setup-only:
+    description: "Install pb onto PATH and configure PBCACHE without running any gate checks."
+    required: false
+    default: "false"
+  working-directory:
+    description: "Working directory relative to GITHUB_WORKSPACE where pb commands execute."
+    required: false
+    default: "."
+  config:
+    description: "Explicit pb.yaml path passed via --config to world-loading pb commands."
+    required: false
+    default: ""
+  include:
+    description: "Newline-separated -I / --include root directories for manifest-free mode."
+    required: false
+    default: ""
+  targets:
+    description: "Newline-separated positional target files, directories, or .proto import paths passed to pb fmt, pb test, pb check/lint, and pb generate."
+    required: false
+    default: ""
+  locked:
+    description: "Pass --locked to pb dep, pb test, pb check/lint, and pb generate."
+    required: false
+    default: "true"
+  cache:
+    description: "Configure cross-OS PBCACHE and restore/save it via GitHub Actions Cache."
+    required: false
+    default: "true"
+  fmt:
+    description: "Run 'pb fmt --check -d' and annotate unformatted files."
+    required: false
+    default: "true"
+  verify-deps:
+    description: "Verify pb.yaml/pb.lock sync ('pb dep tidy --locked'), warm PBCACHE ('pb dep download'), and verify provenance ('pb dep verify') when a directory-discovered manifest exists."
+    required: false
+    default: "true"
+  test:
+    description: "Run 'pb test' when *_test.proto or *.test.yaml rule suites are present (auto-skipped when none exist)."
+    required: false
+    default: "true"
+  check:
+    description: "Run 'pb check --format json' (or 'pb lint --format json' when against is 'none') and emit GitHub annotations."
+    required: false
+    default: "true"
+  against:
+    description: "Breaking-change baseline: 'auto' (PR base branch over HTTPS when breaking is configured in pb.yaml without breaking.against), 'config' (pb.yaml only), 'none' (lint only), or an explicit baseline ref."
+    required: false
+    default: "auto"
+  generate:
+    description: "Code generation mode: 'none' (skip), 'run' (execute pb generate), or 'check' (execute pb generate and fail on working-tree changes)."
+    required: false
+    default: "none"
+  job:
+    description: "Optional newline-separated --job name(s) passed to 'pb generate' when generate is 'run' or 'check'."
+    required: false
+    default: ""
+  runner:
+    description: "Optional --runner override ('auto', 'native', 'docker', or 'podman') passed to 'pb generate'."
+    required: false
+    default: ""
+  token:
+    description: "GitHub token used for GitHub Releases binary downloads and ephemeral HTTPS Git authentication."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  version:
+    description: "Resolved pb version installed or detected (for example 'v0.14.1')."
+  pb-path:
+    description: "Absolute path to the pb executable."
+  cache-hit:
+    description: "'true' if PBCACHE hit the exact primary cache key, otherwise 'false'."
+  errors-count:
+    description: "Number of error-severity findings reported by pb check / pb lint."
+  warnings-count:
+    description: "Number of warning-severity findings reported by pb check / pb lint."
+
+runs:
+  using: "node24"
+  main: "dist/index.js"
+  post: "dist/post.js"
+  post-if: "always()"

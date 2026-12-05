@@ -1,0 +1,32 @@
+{
+  "name": "pb-action",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "GitHub Action to install pb, cache PBCACHE, and run Protobuf formatting, dependency verification, rule tests, lint/breaking checks, and code generation.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/greatliontech/pb-action.git"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && node esbuild.mjs",
+    "check": "npm run typecheck && npm run build",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@actions/cache": "^6.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.2"
+  },
+  "overrides": {
+    "minimatch": "^11.0.10"
+  }
+}

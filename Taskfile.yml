@@ -1,0 +1,34 @@
+version: "3"
+
+tasks:
+  default:
+    deps: [check]
+
+  install:
+    desc: Install npm dependencies
+    cmds:
+      - npm install
+
+  typecheck:
+    desc: Type-check TypeScript sources strictly
+    cmds:
+      - npm run typecheck
+
+  build:
+    desc: Compile TypeScript and bundle dist/index.js and dist/post.js
+    cmds:
+      - npm run build
+
+  test:
+    desc: Run unit and live pb integration tests
+    deps: [build]
+    cmds:
+      - npm test
+
+  check:
+    desc: Run npm audit, strict typecheck, bundle build, dist freshness check, and test suite
+    cmds:
+      - npm audit
+      - task: typecheck
+      - task: test
+      - git diff --exit-code -- dist/
