@@ -31,4 +31,10 @@ tasks:
       - npm audit
       - task: typecheck
       - task: test
-      - git diff --exit-code -- dist/
+      - |
+        status="$(git status --porcelain -- dist/)" || exit $?
+        if [ -n "$status" ]; then
+          printf '%s\n' "$status"
+          git diff --stat -- dist/
+          exit 1
+        fi

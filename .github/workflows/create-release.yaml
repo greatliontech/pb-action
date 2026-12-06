@@ -1,0 +1,65 @@
+name: Create Release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify passed commit is still main tip
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/${REPO}/git/ref/heads/main" --jq '.object.sha')
+          if [ "$tip" != "$HEAD_SHA" ]; then
+            echo "main moved to $tip since $HEAD_SHA passed"
+            exit 0
+          fi
+          echo "at-tip=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.tip.outputs.at-tip == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/create-github-app-token@v3
+        if: steps.tip.outputs.at-tip == 'true'
+        id: app-token
+        with:
+          app-id: ${{ vars.GLT_RELEASER_APP_ID }}
+          private-key: ${{ secrets.GLT_RELEASER_APP_KEY }}
+          permission-contents: write
+
+      - name: Publish release and update floating major tag
+        if: steps.tip.outputs.at-tip == 'true'
+        id: semrel
+        uses: greatliontech/semrel-action@v0
+        with:
+          release: true
+          floating-major: true
+          target: ${{ github.event.workflow_run.head_sha }}
+          release-token: ${{ steps.app-token.outputs.token }}

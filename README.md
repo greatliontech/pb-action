@@ -21,8 +21,8 @@ jobs:
   proto:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: greatliontech/pb-action@main
+      - uses: actions/checkout@v7
+      - uses: greatliontech/pb-action@v0
 ```
 
 By default, `pb-action`:
@@ -34,8 +34,8 @@ By default, `pb-action`:
 
 ```yaml
 steps:
-  - uses: actions/checkout@v5
-  - uses: greatliontech/pb-action@main
+  - uses: actions/checkout@v7
+  - uses: greatliontech/pb-action@v0
     with:
       generate: check
 ```
@@ -46,8 +46,8 @@ Install `pb` onto `PATH` and wire `PBCACHE` so subsequent steps can run custom `
 
 ```yaml
 steps:
-  - uses: actions/checkout@v5
-  - uses: greatliontech/pb-action@main
+  - uses: actions/checkout@v7
+  - uses: greatliontech/pb-action@v0
     with:
       version: v0.14.1
       setup-only: true
@@ -60,16 +60,16 @@ Pass a GitHub App installation token (or fine-grained PAT) via `token`. `pb-acti
 
 ```yaml
 steps:
-  - uses: actions/checkout@v5
+  - uses: actions/checkout@v7
     with:
       persist-credentials: false
-  - uses: actions/create-github-app-token@v2
+  - uses: actions/create-github-app-token@v3
     id: app-token
     with:
       app-id: ${{ vars.APP_ID }}
       private-key: ${{ secrets.APP_PRIVATE_KEY }}
       owner: ${{ github.repository_owner }}
-  - uses: greatliontech/pb-action@main
+  - uses: greatliontech/pb-action@v0
     with:
       token: ${{ steps.app-token.outputs.token }}
 ```

@@ -22,15 +22,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
 
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@v3
         id: app-token
         with:
           app-id: ${{ vars.GLT_RELEASER_APP_ID }}
@@ -62,7 +62,14 @@ jobs:
       - name: Typecheck, bundle, and verify dist/ is up to date
         run: |
           npm run check
-          git diff --exit-code -- dist/
+          status="$(git status --porcelain -- dist/)"
+          if [ -n "$status" ]; then
+            printf '%s\n' "$status"
+            git ls-files --eol -- dist/
+            git diff --stat -- dist/
+            git diff -- dist/ | head -n 80 || true
+            exit 1
+          fi
         shell: bash
 
       - name: Run unit, bundle, and live pb integration tests
