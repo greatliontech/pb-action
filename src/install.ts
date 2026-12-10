@@ -97,7 +97,7 @@ export function normalizeRequestedVersion(raw: string): { isLatest: boolean; tag
   const match = SEMVER_TAG_RE.exec(trimmed);
   if (!match) {
     throw new Error(
-      `Invalid pb version "${trimmed}" (expected "latest" or a SemVer tag such as "v0.14.1")`,
+      `Invalid pb version "${trimmed}" (expected "latest" or a SemVer tag such as "v0.3.0")`,
     );
   }
   const normalizedTag = trimmed.startsWith('v') ? trimmed : `v${match[1]}`;

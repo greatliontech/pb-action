@@ -4087,11 +4087,11 @@ var require_util2 = __commonJS({
     var { isUint8Array } = __require("node:util/types");
     var { webidl } = require_webidl();
     var supportedHashes = [];
-    var crypto6;
+    var crypto5;
     try {
-      crypto6 = __require("node:crypto");
+      crypto5 = __require("node:crypto");
       const possibleRelevantHashes = ["sha256", "sha384", "sha512"];
-      supportedHashes = crypto6.getHashes().filter((hash) => possibleRelevantHashes.includes(hash));
+      supportedHashes = crypto5.getHashes().filter((hash) => possibleRelevantHashes.includes(hash));
     } catch {
     }
     function responseURL(response) {
@@ -4364,7 +4364,7 @@ var require_util2 = __commonJS({
       }
     }
     function bytesMatch(bytes, metadataList) {
-      if (crypto6 === void 0) {
+      if (crypto5 === void 0) {
         return true;
       }
       const parsedMetadata = parseMetadata(metadataList);
@@ -4379,7 +4379,7 @@ var require_util2 = __commonJS({
       for (const item of metadata2) {
         const algorithm = item.algo;
         const expectedValue = item.hash;
-        let actualValue = crypto6.createHash(algorithm).update(bytes).digest("base64");
+        let actualValue = crypto5.createHash(algorithm).update(bytes).digest("base64");
         if (actualValue[actualValue.length - 1] === "=") {
           if (actualValue[actualValue.length - 2] === "=") {
             actualValue = actualValue.slice(0, -2);
@@ -5443,8 +5443,8 @@ var require_body = __commonJS({
     var { multipartFormDataParser } = require_formdata_parser();
     var random;
     try {
-      const crypto6 = __require("node:crypto");
-      random = (max) => crypto6.randomInt(0, max);
+      const crypto5 = __require("node:crypto");
+      random = (max) => crypto5.randomInt(0, max);
     } catch {
       random = (max) => Math.floor(Math.random(max));
     }
@@ -17128,13 +17128,13 @@ var require_frame = __commonJS({
     "use strict";
     var { maxUnsigned16Bit } = require_constants5();
     var BUFFER_SIZE = 16386;
-    var crypto6;
+    var crypto5;
     var buffer3 = null;
     var bufIdx = BUFFER_SIZE;
     try {
-      crypto6 = __require("node:crypto");
+      crypto5 = __require("node:crypto");
     } catch {
-      crypto6 = {
+      crypto5 = {
         // not full compatibility, but minimum.
         randomFillSync: function randomFillSync(buffer4, _offset, _size) {
           for (let i = 0; i < buffer4.length; ++i) {
@@ -17147,7 +17147,7 @@ var require_frame = __commonJS({
     function generateMask() {
       if (bufIdx === BUFFER_SIZE) {
         bufIdx = 0;
-        crypto6.randomFillSync(buffer3 ??= Buffer.allocUnsafe(BUFFER_SIZE), 0, BUFFER_SIZE);
+        crypto5.randomFillSync(buffer3 ??= Buffer.allocUnsafe(BUFFER_SIZE), 0, BUFFER_SIZE);
       }
       return [buffer3[bufIdx++], buffer3[bufIdx++], buffer3[bufIdx++], buffer3[bufIdx++]];
     }
@@ -17219,9 +17219,9 @@ var require_connection = __commonJS({
     var { Headers: Headers2, getHeadersList } = require_headers();
     var { getDecodeSplit } = require_util2();
     var { WebsocketFrameSend } = require_frame();
-    var crypto6;
+    var crypto5;
     try {
-      crypto6 = __require("node:crypto");
+      crypto5 = __require("node:crypto");
     } catch {
     }
     function establishWebSocketConnection(url2, protocols, client, ws, onEstablish, options) {
@@ -17241,7 +17241,7 @@ var require_connection = __commonJS({
         const headersList = getHeadersList(new Headers2(options.headers));
         request.headersList = headersList;
       }
-      const keyValue = crypto6.randomBytes(16).toString("base64");
+      const keyValue = crypto5.randomBytes(16).toString("base64");
       request.headersList.append("sec-websocket-key", keyValue);
       request.headersList.append("sec-websocket-version", "13");
       for (const protocol of protocols) {
@@ -17273,7 +17273,7 @@ var require_connection = __commonJS({
             return;
           }
           const secWSAccept = response.headersList.get("Sec-WebSocket-Accept");
-          const digest = crypto6.createHash("sha1").update(keyValue + uid).digest("base64");
+          const digest = crypto5.createHash("sha1").update(keyValue + uid).digest("base64");
           if (secWSAccept !== digest) {
             failWebsocketConnection(ws, "Incorrect hash received in Sec-WebSocket-Accept header.");
             return;
@@ -27155,6 +27155,14 @@ function realpathBestEffort(targetPath) {
     }
   }
 }
+function pathEntryExists(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function isPathWithinOrEqual(childPath, parentDir) {
   const realChild = realpathBestEffort(childPath);
   const realParent = realpathBestEffort(parentDir);
@@ -27163,27 +27171,34 @@ function isPathWithinOrEqual(childPath, parentDir) {
 }
 
 // src/runner.ts
-import * as crypto5 from "node:crypto";
 import * as fs11 from "node:fs";
 import * as path14 from "node:path";
 
 // src/annotations.ts
 import * as fs2 from "node:fs";
 import * as path2 from "node:path";
+function canonicalizeFilePathPreservingLeafSymlink(candidateAbs) {
+  const resolved = path2.resolve(candidateAbs);
+  const parent = path2.dirname(resolved);
+  if (parent === resolved) {
+    return realpathBestEffort(resolved);
+  }
+  return path2.join(realpathBestEffort(parent), path2.basename(resolved));
+}
 function toWorkspaceRelativePosix(candidateAbs, workspaceDir) {
   const realWorkspace = realpathBestEffort(workspaceDir);
-  const realCandidate = realpathBestEffort(candidateAbs);
+  const realCandidate = canonicalizeFilePathPreservingLeafSymlink(candidateAbs);
   const rel = path2.relative(realWorkspace, realCandidate);
   if (rel !== "" && rel !== ".." && !rel.startsWith(`..${path2.sep}`) && !path2.isAbsolute(rel)) {
     return rel.split(path2.sep).join("/");
   }
   return void 0;
 }
-function normalizeWorkspacePath(filePath, workingDir, workspaceDir, protoSourceRoots = []) {
-  if (!filePath || filePath.trim() === "") {
+function normalizeWorkspacePath(filePath, workingDir, workspaceDir, protoSourceRoots = [], preserveWhitespace = false) {
+  if (!filePath || (preserveWhitespace ? filePath.length === 0 : filePath.trim() === "")) {
     return void 0;
   }
-  const raw = filePath.trim();
+  const raw = preserveWhitespace ? filePath : filePath.trim();
   if (path2.isAbsolute(raw)) {
     return toWorkspaceRelativePosix(raw, workspaceDir) ?? raw.replace(/\\/g, "/");
   }
@@ -27205,7 +27220,7 @@ function normalizeWorkspacePath(filePath, workingDir, workspaceDir, protoSourceR
     }
     seenBases.add(realBase);
     const candidate = path2.resolve(realBase, raw);
-    if (fs2.existsSync(candidate)) {
+    if (pathEntryExists(candidate)) {
       const wsRel = toWorkspaceRelativePosix(candidate, workspaceDir);
       if (wsRel) {
         return wsRel;
@@ -27315,35 +27330,107 @@ function emitStderrCompilerAnnotations(stderr, workingDir, workspaceDir, stream2
   }
   return count;
 }
-var DIFF_OLD_HEADER_RE = /^---\s+(.+)$/;
-var DIFF_NEW_HEADER_RE = /^\+\+\+\s+(.+)$/;
-var DIFF_HUNK_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
+function parseGenerateDriftNdjson(stdout) {
+  const records = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") {
+      continue;
+    }
+    const obj = parsed;
+    const pathVal = typeof obj.path === "string" ? obj.path : "";
+    const absPathVal = typeof obj.abs_path === "string" ? obj.abs_path : "";
+    const kindVal = obj.kind;
+    if (pathVal === "" && absPathVal === "" || kindVal !== "modified" && kindVal !== "missing" && kindVal !== "extra") {
+      continue;
+    }
+    const rec = {
+      path: pathVal,
+      abs_path: absPathVal,
+      kind: kindVal,
+      binary: obj.binary === true
+    };
+    if (typeof obj.line === "number" && Number.isInteger(obj.line) && obj.line > 0) {
+      rec.line = obj.line;
+    }
+    if (typeof obj.diff === "string" && obj.diff !== "") {
+      rec.diff = obj.diff;
+    }
+    records.push(rec);
+  }
+  return records;
+}
+var DIFF_HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
 function parseFmtUnifiedDiff(diffOutput) {
   const results = [];
   const seen = /* @__PURE__ */ new Set();
   const lines = diffOutput.split(/\r?\n/);
+  let oldRem = 0;
+  let newRem = 0;
+  let activeEntry;
   for (let i = 0; i < lines.length; i++) {
-    const oldMatch = DIFF_OLD_HEADER_RE.exec(lines[i]);
-    if (!oldMatch || i + 1 >= lines.length) {
+    const line = lines[i];
+    if (oldRem > 0 || newRem > 0) {
+      if (line.startsWith(" ") && oldRem > 0 && newRem > 0) {
+        oldRem -= 1;
+        newRem -= 1;
+        continue;
+      }
+      if (line.startsWith("-") && oldRem > 0) {
+        oldRem -= 1;
+        continue;
+      }
+      if (line.startsWith("+") && newRem > 0) {
+        newRem -= 1;
+        continue;
+      }
+      if (line.startsWith("\\")) {
+        continue;
+      }
+      oldRem = 0;
+      newRem = 0;
+      activeEntry = void 0;
+    }
+    const hunkMatch = DIFF_HUNK_RE.exec(line);
+    if (hunkMatch) {
+      const oldStart = Number.parseInt(hunkMatch[1], 10);
+      const oldCount = hunkMatch[2] !== void 0 ? Number.parseInt(hunkMatch[2], 10) : 1;
+      const newCount = hunkMatch[4] !== void 0 ? Number.parseInt(hunkMatch[4], 10) : 1;
+      if (activeEntry && activeEntry.line === void 0 && oldStart > 0) {
+        activeEntry.line = oldStart;
+      }
+      oldRem = oldCount;
+      newRem = newCount;
       continue;
     }
-    const newMatch = DIFF_NEW_HEADER_RE.exec(lines[i + 1]);
-    if (!newMatch) {
-      continue;
-    }
-    const rawPath = newMatch[1].trim();
-    let firstLine;
-    if (i + 2 < lines.length) {
-      const hunkMatch = DIFF_HUNK_RE.exec(lines[i + 2]);
-      if (hunkMatch) {
-        firstLine = Number.parseInt(hunkMatch[1], 10);
+    if (line.startsWith("--- ") && i + 1 < lines.length && lines[i + 1].startsWith("+++ ")) {
+      const oldName = line.slice(4);
+      const newName = lines[i + 1].slice(4);
+      if (oldName !== "" && oldName === newName && oldName !== "/dev/null") {
+        if (!seen.has(newName)) {
+          const entry = { path: newName };
+          seen.add(newName);
+          results.push(entry);
+          activeEntry = entry;
+        } else {
+          activeEntry = void 0;
+        }
+        i += 1;
+        continue;
       }
     }
-    if (!seen.has(rawPath)) {
-      seen.add(rawPath);
-      results.push({ path: rawPath, line: firstLine });
+    if (!line.startsWith("\\")) {
+      activeEntry = void 0;
     }
-    i += 1;
   }
   return results;
 }
@@ -69211,7 +69298,7 @@ function internalCacheTwirpClient(options) {
 }
 
 // node_modules/@actions/cache/lib/internal/tar.js
-import { existsSync as existsSync4, writeFileSync as writeFileSync3 } from "fs";
+import { existsSync as existsSync3, writeFileSync as writeFileSync3 } from "fs";
 import * as path10 from "path";
 var __awaiter13 = function(thisArg, _arguments, P, generator) {
   function adopt(value) {
@@ -69249,7 +69336,7 @@ function getTarPath() {
         const systemTar = SystemTarPathOnWindows;
         if (gnuTar) {
           return { path: gnuTar, type: ArchiveToolType.GNU };
-        } else if (existsSync4(systemTar)) {
+        } else if (existsSync3(systemTar)) {
           return { path: systemTar, type: ArchiveToolType.BSD };
         }
         break;
@@ -69890,7 +69977,7 @@ function normalizeRequestedVersion(raw) {
   const match3 = SEMVER_TAG_RE.exec(trimmed);
   if (!match3) {
     throw new Error(
-      `Invalid pb version "${trimmed}" (expected "latest" or a SemVer tag such as "v0.14.1")`
+      `Invalid pb version "${trimmed}" (expected "latest" or a SemVer tag such as "v0.3.0")`
     );
   }
   const normalizedTag = trimmed.startsWith("v") ? trimmed : `v${match3[1]}`;
@@ -70193,79 +70280,6 @@ function buildWorldFlags(cfg) {
   }
   return flags;
 }
-function parseGitPorcelainZ(porcelainZStdout, workspaceDir) {
-  const map = /* @__PURE__ */ new Map();
-  const tokens = porcelainZStdout.split("\0");
-  let i = 0;
-  while (i < tokens.length) {
-    const entry = tokens[i];
-    if (!entry || entry.length < 4) {
-      i++;
-      continue;
-    }
-    const xy = entry.slice(0, 2);
-    const repoRelPath = entry.slice(3);
-    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
-      i += 2;
-    } else {
-      i += 1;
-    }
-    const fullPath = path14.resolve(workspaceDir, repoRelPath);
-    let digest = "MISSING";
-    try {
-      const st = fs11.lstatSync(fullPath);
-      if (st.isSymbolicLink()) {
-        digest = `SYMLINK:${fs11.readlinkSync(fullPath)}`;
-      } else if (st.isFile()) {
-        digest = crypto5.createHash("sha256").update(fs11.readFileSync(fullPath)).digest("hex");
-      } else {
-        digest = `MODE:${st.mode}`;
-      }
-    } catch {
-      digest = "MISSING";
-    }
-    map.set(repoRelPath.replace(/\\/g, "/"), { xy: xy.trim() || "M", digest });
-  }
-  return map;
-}
-async function resolveGitTopLevel(cwd, env) {
-  const revRes = await execCommand("git", ["rev-parse", "--show-toplevel"], { cwd, env });
-  if (revRes.exitCode !== 0 || revRes.stdout.trim() === "") {
-    throw new Error(
-      `generate: check requires a Git working tree ("git rev-parse --show-toplevel" exited ${revRes.exitCode}): ${revRes.stderr.trim()}`
-    );
-  }
-  return path14.resolve(revRes.stdout.trim());
-}
-async function captureGitWorkingTreeSnapshot(gitTopLevel, env) {
-  const statusRes = await execCommand(
-    "git",
-    ["status", "--porcelain=v1", "-uall", "-z"],
-    { cwd: gitTopLevel, env }
-  );
-  if (statusRes.exitCode !== 0) {
-    throw new Error(
-      `generate: check requires a Git working tree ("git status" exited ${statusRes.exitCode}): ${statusRes.stderr.trim()}`
-    );
-  }
-  return parseGitPorcelainZ(statusRes.stdout, gitTopLevel);
-}
-function diffGitSnapshots(before, after) {
-  const changed = [];
-  const allPaths = /* @__PURE__ */ new Set([...before.keys(), ...after.keys()]);
-  for (const p of Array.from(allPaths).sort()) {
-    const prev = before.get(p);
-    const curr = after.get(p);
-    if (!prev && curr) {
-      changed.push({ path: p, status: curr.xy });
-    } else if (prev && !curr) {
-      changed.push({ path: p, status: "D" });
-    } else if (prev && curr && (prev.xy !== curr.xy || prev.digest !== curr.digest)) {
-      changed.push({ path: p, status: curr.xy });
-    }
-  }
-  return changed;
-}
 async function runAction(options = {}) {
   const env = options.env ?? process.env;
   const stream2 = options.logStream ?? process.stdout;
@@ -70374,7 +70388,7 @@ async function runAction(options = {}) {
           overallPassed = false;
           const unformatted = parseFmtUnifiedDiff(fmtRes.stdout);
           for (const item of unformatted) {
-            const relFile = normalizeWorkspacePath(item.path, workingDir, workspaceDir);
+            const relFile = normalizeWorkspacePath(item.path, workingDir, workspaceDir, [], true);
             error(
               'File is not canonically formatted (run "pb fmt -w")',
               { title: "pb fmt", file: relFile, line: item.line },
@@ -70598,72 +70612,69 @@ async function runAction(options = {}) {
         );
       }
       if (cfg.generate !== "none") {
+        const isCheck = cfg.generate === "check";
+        const genGroupTitle = isCheck ? "pb generate --check -d --format json" : "pb generate";
         await group(
-          `pb generate (${cfg.generate})`,
+          genGroupTitle,
           async () => {
-            const gitTopLevel = cfg.generate === "check" ? await resolveGitTopLevel(workingDir, childEnv) : void 0;
-            const beforeSnap = cfg.generate === "check" && gitTopLevel ? await captureGitWorkingTreeSnapshot(gitTopLevel, childEnv) : void 0;
-            const jobList = cfg.jobs.length > 0 ? cfg.jobs : [""];
-            for (const jobName of jobList) {
-              const genArgs = ["generate", ...buildWorldFlags(cfg)];
-              if (jobName !== "") {
-                genArgs.push("--job", jobName);
-              }
-              if (cfg.runner !== "") {
-                genArgs.push("--runner", cfg.runner);
-              }
-              genArgs.push(...cfg.targets);
-              const genRes = await execPb(installed.pbPath, genArgs, {
-                cwd: workingDir,
-                env: childEnv,
-                stdoutStream: stream2,
-                stderrStream: stream2
-              });
-              if (genRes.exitCode !== 0) {
-                overallPassed = false;
-                const diagCount = emitStderrCompilerAnnotations(
-                  genRes.stderr,
-                  workingDir,
-                  workspaceDir,
-                  stream2,
-                  governed.protoSourceRoots
-                );
-                if (diagCount === 0) {
-                  error(
-                    genRes.stderr.trim() || `pb generate${jobName ? ` --job ${jobName}` : ""} failed`,
-                    { title: "pb generate" },
-                    stream2
-                  );
-                }
+            const genArgs = ["generate"];
+            if (isCheck) {
+              genArgs.push("--check", "-d", "--format", "json");
+            }
+            genArgs.push(...buildWorldFlags(cfg));
+            for (const jobName of cfg.jobs) {
+              genArgs.push("--job", jobName);
+            }
+            if (cfg.runner !== "") {
+              genArgs.push("--runner", cfg.runner);
+            }
+            genArgs.push(...cfg.targets);
+            const genRes = await execPb(installed.pbPath, genArgs, {
+              cwd: workingDir,
+              env: childEnv,
+              stdoutStream: isCheck ? void 0 : stream2,
+              stderrStream: stream2
+            });
+            if (genRes.exitCode === 0) {
+              if (isCheck) {
                 stages.push({
                   stage: "generate",
-                  status: "failed",
-                  detail: genRes.stderr.trim().split(/\r?\n/)[0] || `Exited with code ${genRes.exitCode}`
+                  status: "passed",
+                  detail: cfg.jobs.length > 0 ? `Generated outputs match disk (job(s): ${cfg.jobs.join(", ")})` : "Generated outputs match disk"
                 });
-                return;
+              } else {
+                stages.push({
+                  stage: "generate",
+                  status: "passed",
+                  detail: cfg.jobs.length > 0 ? `Completed job(s): ${cfg.jobs.join(", ")}` : "Completed code generation"
+                });
               }
+              return;
             }
-            if (cfg.generate === "check" && beforeSnap && gitTopLevel) {
-              const afterSnap = await captureGitWorkingTreeSnapshot(gitTopLevel, childEnv);
-              const drifted = diffGitSnapshots(beforeSnap, afterSnap);
+            overallPassed = false;
+            if (isCheck) {
+              const drifted = parseGenerateDriftNdjson(genRes.stdout);
               if (drifted.length > 0) {
-                overallPassed = false;
-                const diffOut = await execCommand("git", ["diff", "--no-ext-diff"], {
-                  cwd: gitTopLevel,
-                  env: childEnv
-                });
-                if (diffOut.stdout.trim() !== "") {
-                  info(diffOut.stdout.trimEnd(), stream2);
-                }
+                const remediationCmd = cfg.jobs.length > 0 ? `pb generate ${cfg.jobs.map((j) => `--job ${j}`).join(" ")}` : "pb generate";
                 for (const entry of drifted) {
+                  if (entry.diff) {
+                    info(entry.diff.trimEnd(), stream2);
+                  } else if (entry.binary) {
+                    info(
+                      `Binary file ${entry.path || entry.abs_path} differs (${entry.kind})`,
+                      stream2
+                    );
+                  }
                   const fileAnnot = normalizeWorkspacePath(
-                    entry.path,
-                    gitTopLevel,
-                    workspaceDir
+                    entry.abs_path || entry.path,
+                    workingDir,
+                    workspaceDir,
+                    [],
+                    true
                   );
                   error(
-                    `Generated output is out of date (${entry.status}); run "pb generate" and commit changes`,
-                    { title: "pb generate", file: fileAnnot },
+                    `Generated output is out of date (${entry.kind}); run "${remediationCmd}" and commit changes`,
+                    { title: "pb generate", file: fileAnnot, line: entry.line },
                     stream2
                   );
                 }
@@ -70674,17 +70685,30 @@ async function runAction(options = {}) {
                 });
                 return;
               }
-              stages.push({
-                stage: "generate",
-                status: "passed",
-                detail: "Generated outputs match committed Git tree"
-              });
-              return;
+              if (genRes.stdout.trim() !== "") {
+                info(genRes.stdout.trimEnd(), stream2);
+              }
+            }
+            const diagCount = genRes.stderr.trim() !== "" ? emitStderrCompilerAnnotations(
+              genRes.stderr,
+              workingDir,
+              workspaceDir,
+              stream2,
+              governed.protoSourceRoots
+            ) : 0;
+            const fallbackMsg = genRes.stderr.trim() || (isCheck ? genRes.stdout.trim() : "");
+            if (diagCount === 0) {
+              const jobSuffix = cfg.jobs.length > 0 ? ` ${cfg.jobs.map((j) => `--job ${j}`).join(" ")}` : "";
+              error(
+                fallbackMsg || `pb generate${jobSuffix} failed`,
+                { title: "pb generate" },
+                stream2
+              );
             }
             stages.push({
               stage: "generate",
-              status: "passed",
-              detail: cfg.jobs.length > 0 ? `Completed job(s): ${cfg.jobs.join(", ")}` : "Completed code generation"
+              status: "failed",
+              detail: fallbackMsg.split(/\r?\n/)[0] || `Exited with code ${genRes.exitCode}`
             });
           },
           stream2

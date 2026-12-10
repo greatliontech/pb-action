@@ -7,7 +7,7 @@ branding:
 
 inputs:
   version:
-    description: "pb release version tag to install (for example 'v0.14.1' or 'latest'). Ignored when pb-path is set."
+    description: "pb release version tag to install (for example 'v0.3.0' or 'latest'). Ignored when pb-path is set."
     required: false
     default: "latest"
   pb-path:
@@ -63,7 +63,7 @@ inputs:
     required: false
     default: "auto"
   generate:
-    description: "Code generation mode: 'none' (skip), 'run' (execute pb generate), or 'check' (execute pb generate and fail on working-tree changes)."
+    description: "Code generation mode: 'none' (skip), 'run' (execute pb generate), or 'check' (read-only 'pb generate --check -d --format json' without modifying files on disk)."
     required: false
     default: "none"
   job:
@@ -81,7 +81,7 @@ inputs:
 
 outputs:
   version:
-    description: "Resolved pb version installed or detected (for example 'v0.14.1')."
+    description: "Resolved pb version installed or detected (for example 'v0.3.0')."
   pb-path:
     description: "Absolute path to the pb executable."
   cache-hit:

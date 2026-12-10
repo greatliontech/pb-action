@@ -71,7 +71,12 @@ function makeIsolatedEnv(tmpRoot, overrides = {}) {
       PATH: process.env.PATH ?? '',
       Path: process.env.Path ?? process.env.PATH ?? '',
       SystemRoot: process.env.SystemRoot ?? '',
+      WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? '',
+      ComSpec: process.env.ComSpec ?? '',
+      LOCALAPPDATA: process.env.LOCALAPPDATA ?? '',
       PATHEXT: process.env.PATHEXT ?? '',
+      TEMP: runnerTemp,
+      TMP: runnerTemp,
       HOME: home,
       USERPROFILE: home,
       PBCACHE: pbCache,
@@ -129,19 +134,81 @@ message LineItem {
 `;
 
 const MANIFEST_YAML = (modulePath, rootLine = '', rulesPath = '.') => `module: ${modulePath}
-${rootLine}lint:
-  rulesets:
-    - path: ${rulesPath}
-      alias: local
+${rootLine}rulesets:
+  local: ${rulesPath}
+lint:
   enable:
     - local:MESSAGE_PASCAL_CASE
 breaking:
-  rulesets:
-    - path: ${rulesPath}
-      alias: local
   enable:
     - local:NO_MESSAGE_DELETE
 `;
+
+function encodeVarint(n) {
+  const bytes = [];
+  let v = n >>> 0;
+  while (v >= 0x80) {
+    bytes.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  bytes.push(v);
+  return Buffer.from(bytes);
+}
+
+function encodeFieldBytes(fieldNum, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+  return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+}
+
+function encodeCodeGeneratorResponse(files) {
+  return Buffer.concat(
+    files.map((f) =>
+      encodeFieldBytes(
+        15,
+        Buffer.concat([encodeFieldBytes(1, f.name), encodeFieldBytes(15, f.content)]),
+      ),
+    ),
+  );
+}
+
+function inlineLocalPluginYaml(tmpRoot, files) {
+  const wire = encodeCodeGeneratorResponse(files);
+  if (process.platform !== 'win32') {
+    // Use native POSIX `printf "%b"` (< 4 MiB VA, safe under Linux RLIMIT_AS=2GiB fallback
+    // on GitHub Actions runners without delegated cgroup v2).
+    const octalPayload = Array.from(wire, (b) => `\\0${b.toString(8).padStart(3, '0')}`).join('');
+    return `["printf", "%b", ${JSON.stringify(octalPayload)}]`;
+  }
+  // On Windows, stage a standalone copy of node.exe in an isolated single-file directory so
+  // Windows AppContainer grants ACLs only to this user-owned 1-file folder (never mutating the
+  // Node toolcache tree).
+  const binDir = path.join(tmpRoot, 'local-node');
+  const isolatedNode = path.join(binDir, 'node.exe');
+  if (!fs.existsSync(isolatedNode)) {
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.copyFileSync(process.execPath, isolatedNode);
+  }
+  const script = `process.stdout.write(Buffer.from("${wire.toString('hex')}","hex"))`;
+  return `[${JSON.stringify(isolatedNode)}, "-e", ${JSON.stringify(script)}]`;
+}
+
+function snapshotTree(rootDir) {
+  const entries = new Map();
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(rootDir, full).split(path.sep).join('/');
+      if (ent.isDirectory()) {
+        entries.set(`${rel}/`, null);
+        walk(full);
+      } else {
+        entries.set(rel, fs.readFileSync(full).toString('hex'));
+      }
+    }
+  };
+  walk(rootDir);
+  return Object.fromEntries([...entries.entries()].sort(([a], [b]) => a.localeCompare(b)));
+}
 
 describe('live pb end-to-end integration', () => {
   const pbBin = resolveLivePbBinary();
@@ -315,7 +382,7 @@ describe('live pb end-to-end integration', () => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
-            tag_name: 'v0.14.1',
+            tag_name: 'v0.3.0',
             assets: [
               { name: assetName, url: `${base}/assets/bin` },
               { name: 'checksums.txt', url: `${base}/assets/sums` },
@@ -372,33 +439,60 @@ describe('live pb end-to-end integration', () => {
     }
   });
 
-  it('detects uncommitted codegen drift (including filenames with spaces and subrepo checkout) under generate: check', async () => {
+  it('verifies read-only live pb generate --check -d (clean, multi-job, modified/missing/extra/binary drift, zero disk mutation, non-Git workspace)', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-action-e2e-gen-'));
     try {
       const ws = path.join(tmp, 'workspace');
-      const subrepo = path.join(ws, 'subrepo');
-      fs.mkdirSync(path.join(subrepo, 'gen'), { recursive: true });
-      fs.writeFileSync(path.join(subrepo, 'gen', 'sdk.txt'), 'v1\n');
+      const subDir = path.join(ws, 'subrepo');
+      fs.mkdirSync(path.join(subDir, 'proto', 'acme', 'orders', 'v1'), { recursive: true });
+      fs.writeFileSync(
+        path.join(subDir, 'proto', 'acme', 'orders', 'v1', 'order.proto'),
+        CLEAN_ORDER_PROTO,
+      );
 
-      git(subrepo, ['init', '-b', 'main']);
-      git(subrepo, ['add', '.']);
-      git(subrepo, ['commit', '-m', 'feat: initial generated file']);
+      const apiFiles = [
+        { name: 'sdk.txt', content: 'header\n++ spoofed/fake.txt\nfooter\n' },
+        { name: 'new file.txt', content: 'created\n' },
+      ];
+      const binFiles = [
+        { name: 'a and b.bin', content: Buffer.from([0x00, 0x01, 0x02, 0xff]) },
+      ];
 
-      let wantSdk = 'v1\n';
-      let extraUntracked = false;
-      const fakeExecPb = async (cmd, args, opts) => {
-        if (args[0] === 'generate') {
-          const cwd = opts?.cwd || subrepo;
-          fs.writeFileSync(path.join(cwd, 'gen', 'sdk.txt'), wantSdk, 'utf8');
-          if (extraUntracked) {
-            fs.writeFileSync(path.join(cwd, 'gen', 'new file.txt'), 'untracked\n', 'utf8');
-          }
-          return { exitCode: 0, stdout: '', stderr: '' };
-        }
-        return execCommand(cmd, args, opts);
-      };
+      fs.writeFileSync(
+        path.join(subDir, 'pb.yaml'),
+        [
+          'module: github.com/acme/subrepo',
+          'root: proto',
+          'trust:',
+          '  allow_local: true',
+          'generate:',
+          '  jobs:',
+          '    api:',
+          '      clean: true',
+          '      plugins:',
+          `        - local: ${inlineLocalPluginYaml(tmp, apiFiles)}`,
+          '          out: gen/api',
+          '    bin:',
+          '      clean: true',
+          '      plugins:',
+          `        - local: ${inlineLocalPluginYaml(tmp, binFiles)}`,
+          '          out: gen/bin',
+          '',
+        ].join('\n'),
+      );
+      const setupEnvDir = path.join(tmp, 'env-setup');
+      const cleanEnvDir = path.join(tmp, 'env-clean');
+      const dirtyEnvDir = path.join(tmp, 'env-dirty');
+      const setupIso = makeIsolatedEnv(setupEnvDir);
+      execFileSync(pbBin, ['dep', 'tidy'], { cwd: subDir, env: setupIso.env });
+      // Materialize initial clean outputs using live `pb generate --job api --job bin` (no Git repo at all!).
+      execFileSync(pbBin, ['generate', '--job', 'api', '--job', 'bin'], {
+        cwd: subDir,
+        env: setupIso.env,
+      });
 
-      const cleanSetup = makeIsolatedEnv(tmp, {
+      // 1. Clean pass with repeatable --job in a non-Git workspace
+      const cleanSetup = makeIsolatedEnv(cleanEnvDir, {
         GITHUB_WORKSPACE: ws,
         'INPUT_PB-PATH': pbBin,
         'INPUT_WORKING-DIRECTORY': 'subrepo',
@@ -408,19 +502,32 @@ describe('live pb end-to-end integration', () => {
         INPUT_TEST: 'false',
         INPUT_CHECK: 'false',
         INPUT_GENERATE: 'check',
+        INPUT_JOB: 'api\nbin',
       });
       const cleanLog = captureStream();
-      const cleanRes = await runAction({
-        env: cleanSetup.env,
-        cwd: ws,
-        logStream: cleanLog.stream,
-        execPbImpl: fakeExecPb,
-      });
+      const cleanRes = await runAction({ env: cleanSetup.env, cwd: ws, logStream: cleanLog.stream });
       assert.equal(cleanRes.passed, true, `Unexpected clean failure:\n${cleanLog.read()}`);
+      assert.match(
+        fs.readFileSync(cleanSetup.files.summaryFile, 'utf8'),
+        /\| `generate` \| \*\*Passed\*\* \| Generated outputs match disk \(job\(s\): api, bin\) \|/,
+      );
 
-      wantSdk = 'v2\n';
-      extraUntracked = true;
-      const dirtySetup = makeIsolatedEnv(tmp, {
+      // 2. Introduce all 4 drift classes: modified (with hunk-body spoof content), missing (file with space),
+      //    extra (stale file under clean: true), and binary (modified NUL-byte file with ` and ` in name).
+      fs.writeFileSync(
+        path.join(subDir, 'gen', 'api', 'sdk.txt'),
+        'header\n-- spoofed/fake.txt\nfooter\n',
+      );
+      fs.rmSync(path.join(subDir, 'gen', 'api', 'new file.txt'));
+      fs.writeFileSync(path.join(subDir, 'gen', 'api', 'stale.txt'), 'remove me\n');
+      fs.writeFileSync(
+        path.join(subDir, 'gen', 'bin', 'a and b.bin'),
+        Buffer.from([0x00, 0x09, 0x09, 0xff]),
+      );
+
+      const beforeTree = snapshotTree(subDir);
+
+      const dirtySetup = makeIsolatedEnv(dirtyEnvDir, {
         GITHUB_WORKSPACE: ws,
         'INPUT_PB-PATH': pbBin,
         'INPUT_WORKING-DIRECTORY': 'subrepo',
@@ -430,23 +537,112 @@ describe('live pb end-to-end integration', () => {
         INPUT_TEST: 'false',
         INPUT_CHECK: 'false',
         INPUT_GENERATE: 'check',
+        INPUT_JOB: 'api\nbin',
       });
       const dirtyLog = captureStream();
-      const dirtyRes = await runAction({
-        env: dirtySetup.env,
-        cwd: ws,
-        logStream: dirtyLog.stream,
-        execPbImpl: fakeExecPb,
-      });
+      const dirtyRes = await runAction({ env: dirtySetup.env, cwd: ws, logStream: dirtyLog.stream });
       assert.equal(dirtyRes.passed, false);
+
+      // Verify ZERO disk mutation during `generate: check`!
+      assert.deepEqual(snapshotTree(subDir), beforeTree);
+      assert.match(
+        fs.readFileSync(dirtySetup.files.summaryFile, 'utf8'),
+        /\| `generate` \| \*\*Failed\*\* \| 4 generated file\(s\) out of date \|/,
+      );
+
       const out = dirtyLog.read();
       assert.match(
         out,
-        /::error title=pb generate,file=subrepo\/gen\/sdk\.txt::Generated output is out of date/,
+        /::error title=pb generate,file=subrepo\/gen\/api\/sdk\.txt,line=1::Generated output is out of date \(modified\); run "pb generate --job api --job bin" and commit changes/,
       );
       assert.match(
         out,
-        /::error title=pb generate,file=subrepo\/gen\/new file\.txt::Generated output is out of date/,
+        /::error title=pb generate,file=subrepo\/gen\/api\/new file\.txt::Generated output is out of date \(missing\); run "pb generate --job api --job bin" and commit changes/,
+      );
+      assert.match(
+        out,
+        /::error title=pb generate,file=subrepo\/gen\/api\/stale\.txt,line=1::Generated output is out of date \(extra\); run "pb generate --job api --job bin" and commit changes/,
+      );
+      assert.match(
+        out,
+        /::error title=pb generate,file=subrepo\/gen\/bin\/a and b\.bin::Generated output is out of date \(modified\); run "pb generate --job api --job bin" and commit changes/,
+      );
+      // Hunk-body `-- spoofed/fake.txt` / `++ spoofed/fake.txt` MUST NOT emit a phantom annotation,
+      // and raw NDJSON fields should not be echoed directly to the step log!
+      assert.doesNotMatch(out, /::error[^\n]*spoofed\/fake\.txt/);
+      assert.doesNotMatch(out, /"abs_path"/);
+      assert.match(out, /Binary file gen\/bin\/a and b\.bin differs \(modified\)/);
+
+      // 3. Multi-member `pb.work` with `working-directory` in member `a` targeting member `a` + sibling `b`:
+      //    live `pb generate --check -d --format json` provides canonical `abs_path` so every member
+      //    annotates at its exact workspace-relative path with zero TypeScript display-base guessing!
+      const workWs = path.join(tmp, 'work-ws');
+      const svcA = path.join(workWs, 'services', 'a');
+      const svcB = path.join(workWs, 'services', 'b');
+      fs.mkdirSync(path.join(svcA, 'proto', 'acme', 'a', 'v1'), { recursive: true });
+      fs.mkdirSync(path.join(svcB, 'proto', 'acme', 'b', 'v1'), { recursive: true });
+      fs.writeFileSync(path.join(workWs, 'pb.work'), 'use:\n  - services/a\n  - services/b\n');
+      fs.writeFileSync(
+        path.join(svcA, 'proto', 'acme', 'a', 'v1', 'a.proto'),
+        'syntax = "proto3";\npackage acme.a.v1;\nmessage A {}\n',
+      );
+      fs.writeFileSync(
+        path.join(svcB, 'proto', 'acme', 'b', 'v1', 'b.proto'),
+        'syntax = "proto3";\npackage acme.b.v1;\nmessage B {}\n',
+      );
+      fs.writeFileSync(
+        path.join(svcA, 'pb.yaml'),
+        [
+          'module: github.com/acme/a',
+          'root: proto',
+          'trust:',
+          '  allow_local: true',
+          'generate:',
+          '  plugins:',
+          `    - local: ${inlineLocalPluginYaml(tmp, [{ name: 'a.txt', content: 'from-a\n' }])}`,
+          '      out: gen',
+          '',
+        ].join('\n'),
+      );
+      fs.writeFileSync(
+        path.join(svcB, 'pb.yaml'),
+        [
+          'module: github.com/acme/b',
+          'root: proto',
+          'trust:',
+          '  allow_local: true',
+          'generate:',
+          '  plugins:',
+          `    - local: ${inlineLocalPluginYaml(tmp, [{ name: 'b.txt', content: 'from-b\n' }])}`,
+          '      out: gen',
+          '',
+        ].join('\n'),
+      );
+      const workEnvDir = path.join(tmp, 'env-work');
+      const workSetup = makeIsolatedEnv(workEnvDir, {
+        GITHUB_WORKSPACE: workWs,
+        'INPUT_PB-PATH': pbBin,
+        'INPUT_WORKING-DIRECTORY': 'services/a',
+        INPUT_LOCKED: 'false',
+        INPUT_CACHE: 'false',
+        INPUT_FMT: 'false',
+        'INPUT_VERIFY-DEPS': 'false',
+        INPUT_TEST: 'false',
+        INPUT_CHECK: 'false',
+        INPUT_GENERATE: 'check',
+        INPUT_TARGETS: 'proto/acme/a/v1/a.proto\n../b/proto/acme/b/v1/b.proto',
+      });
+      const workLog = captureStream();
+      const workRes = await runAction({ env: workSetup.env, cwd: workWs, logStream: workLog.stream });
+      assert.equal(workRes.passed, false);
+      const workOut = workLog.read();
+      assert.match(
+        workOut,
+        /::error title=pb generate,file=services\/a\/gen\/a\.txt::Generated output is out of date \(missing\)/,
+      );
+      assert.match(
+        workOut,
+        /::error title=pb generate,file=services\/b\/gen\/b\.txt::Generated output is out of date \(missing\)/,
       );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

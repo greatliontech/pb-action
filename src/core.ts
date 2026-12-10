@@ -275,6 +275,15 @@ export function realpathBestEffort(targetPath: string): string {
   }
 }
 
+export function pathEntryExists(targetPath: string): boolean {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isPathWithinOrEqual(childPath: string, parentDir: string): boolean {
   const realChild = realpathBestEffort(childPath);
   const realParent = realpathBestEffort(parentDir);

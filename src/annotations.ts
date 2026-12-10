@@ -1,7 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { AnnotationProperties, error, realpathBestEffort, warning } from './core.js';
+import {
+  AnnotationProperties,
+  error,
+  pathEntryExists,
+  realpathBestEffort,
+  warning,
+} from './core.js';
 
 export interface PbJsonFinding {
   rule: string;
@@ -26,15 +32,35 @@ export interface UnformattedFileLocation {
   line?: number;
 }
 
+export type DriftKind = 'modified' | 'missing' | 'extra';
+
+export interface GenerateDriftRecord {
+  path: string;
+  abs_path: string;
+  kind: DriftKind;
+  binary: boolean;
+  line?: number;
+  diff?: string;
+}
+
 export interface StageOutcome {
   stage: string;
   status: 'passed' | 'failed' | 'skipped';
   detail: string;
 }
 
+function canonicalizeFilePathPreservingLeafSymlink(candidateAbs: string): string {
+  const resolved = path.resolve(candidateAbs);
+  const parent = path.dirname(resolved);
+  if (parent === resolved) {
+    return realpathBestEffort(resolved);
+  }
+  return path.join(realpathBestEffort(parent), path.basename(resolved));
+}
+
 function toWorkspaceRelativePosix(candidateAbs: string, workspaceDir: string): string | undefined {
   const realWorkspace = realpathBestEffort(workspaceDir);
-  const realCandidate = realpathBestEffort(candidateAbs);
+  const realCandidate = canonicalizeFilePathPreservingLeafSymlink(candidateAbs);
   const rel = path.relative(realWorkspace, realCandidate);
   if (
     rel !== '' &&
@@ -52,11 +78,12 @@ export function normalizeWorkspacePath(
   workingDir: string,
   workspaceDir: string,
   protoSourceRoots: readonly string[] = [],
+  preserveWhitespace: boolean = false,
 ): string | undefined {
-  if (!filePath || filePath.trim() === '') {
+  if (!filePath || (preserveWhitespace ? filePath.length === 0 : filePath.trim() === '')) {
     return undefined;
   }
-  const raw = filePath.trim();
+  const raw = preserveWhitespace ? filePath : filePath.trim();
 
   // Handle explicit absolute paths (including Windows C:\... paths when running on win32).
   if (path.isAbsolute(raw)) {
@@ -88,7 +115,7 @@ export function normalizeWorkspacePath(
     }
     seenBases.add(realBase);
     const candidate = path.resolve(realBase, raw);
-    if (fs.existsSync(candidate)) {
+    if (pathEntryExists(candidate)) {
       const wsRel = toWorkspaceRelativePosix(candidate, workspaceDir);
       if (wsRel) {
         return wsRel;
@@ -225,38 +252,126 @@ export function emitStderrCompilerAnnotations(
   return count;
 }
 
-const DIFF_OLD_HEADER_RE = /^---\s+(.+)$/;
-const DIFF_NEW_HEADER_RE = /^\+\+\+\s+(.+)$/;
-const DIFF_HUNK_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
+export function parseGenerateDriftNdjson(stdout: string): GenerateDriftRecord[] {
+  const records: GenerateDriftRecord[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      continue;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const pathVal = typeof obj.path === 'string' ? obj.path : '';
+    const absPathVal = typeof obj.abs_path === 'string' ? obj.abs_path : '';
+    const kindVal = obj.kind;
+    if (
+      (pathVal === '' && absPathVal === '') ||
+      (kindVal !== 'modified' && kindVal !== 'missing' && kindVal !== 'extra')
+    ) {
+      continue;
+    }
+    const rec: GenerateDriftRecord = {
+      path: pathVal,
+      abs_path: absPathVal,
+      kind: kindVal,
+      binary: obj.binary === true,
+    };
+    if (typeof obj.line === 'number' && Number.isInteger(obj.line) && obj.line > 0) {
+      rec.line = obj.line;
+    }
+    if (typeof obj.diff === 'string' && obj.diff !== '') {
+      rec.diff = obj.diff;
+    }
+    records.push(rec);
+  }
+  return records;
+}
 
+const DIFF_HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
+
+/**
+ * Hunk-aware unified diff parser for `pb fmt --check -d`. Tracks hunk old/new
+ * line counts so hunk-body lines starting with `--- `, `+++ `, or `@@ ` cannot
+ * spoof file headers.
+ */
 export function parseFmtUnifiedDiff(diffOutput: string): UnformattedFileLocation[] {
   const results: UnformattedFileLocation[] = [];
   const seen = new Set<string>();
   const lines = diffOutput.split(/\r?\n/);
 
+  let oldRem = 0;
+  let newRem = 0;
+  let activeEntry: UnformattedFileLocation | undefined;
+
   for (let i = 0; i < lines.length; i++) {
-    const oldMatch = DIFF_OLD_HEADER_RE.exec(lines[i]);
-    if (!oldMatch || i + 1 >= lines.length) {
+    const line = lines[i];
+
+    if (oldRem > 0 || newRem > 0) {
+      if (line.startsWith(' ') && oldRem > 0 && newRem > 0) {
+        oldRem -= 1;
+        newRem -= 1;
+        continue;
+      }
+      if (line.startsWith('-') && oldRem > 0) {
+        oldRem -= 1;
+        continue;
+      }
+      if (line.startsWith('+') && newRem > 0) {
+        newRem -= 1;
+        continue;
+      }
+      if (line.startsWith('\\')) {
+        // `\ No newline at end of file` does not consume old/new hunk line counts.
+        continue;
+      }
+      // Unexpected non-hunk line (for example truncated input): resynchronize cleanly.
+      oldRem = 0;
+      newRem = 0;
+      activeEntry = undefined;
+    }
+
+    const hunkMatch = DIFF_HUNK_RE.exec(line);
+    if (hunkMatch) {
+      const oldStart = Number.parseInt(hunkMatch[1], 10);
+      const oldCount = hunkMatch[2] !== undefined ? Number.parseInt(hunkMatch[2], 10) : 1;
+      const newCount = hunkMatch[4] !== undefined ? Number.parseInt(hunkMatch[4], 10) : 1;
+      if (activeEntry && activeEntry.line === undefined && oldStart > 0) {
+        activeEntry.line = oldStart;
+      }
+      oldRem = oldCount;
+      newRem = newCount;
       continue;
     }
-    const newMatch = DIFF_NEW_HEADER_RE.exec(lines[i + 1]);
-    if (!newMatch) {
-      continue;
-    }
-    // `pb fmt -d` prints exact `--- <path>` / `+++ <path>` headers without Git `a/` or `b/` prefixes.
-    const rawPath = newMatch[1].trim();
-    let firstLine: number | undefined;
-    if (i + 2 < lines.length) {
-      const hunkMatch = DIFF_HUNK_RE.exec(lines[i + 2]);
-      if (hunkMatch) {
-        firstLine = Number.parseInt(hunkMatch[1], 10);
+
+    if (line.startsWith('--- ') && i + 1 < lines.length && lines[i + 1].startsWith('+++ ')) {
+      // `pb fmt -d` emits exact `--- <path>` / `+++ <path>` headers without Git `a/` or `b/` prefixes.
+      const oldName = line.slice(4);
+      const newName = lines[i + 1].slice(4);
+      if (oldName !== '' && oldName === newName && oldName !== '/dev/null') {
+        if (!seen.has(newName)) {
+          const entry: UnformattedFileLocation = { path: newName };
+          seen.add(newName);
+          results.push(entry);
+          activeEntry = entry;
+        } else {
+          activeEntry = undefined;
+        }
+        i += 1;
+        continue;
       }
     }
-    if (!seen.has(rawPath)) {
-      seen.add(rawPath);
-      results.push({ path: rawPath, line: firstLine });
+
+    if (!line.startsWith('\\')) {
+      activeEntry = undefined;
     }
-    i += 1;
   }
 
   return results;

@@ -1,4 +1,3 @@
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -9,6 +8,7 @@ import {
   normalizeWorkspacePath,
   parseCheckNdjson,
   parseFmtUnifiedDiff,
+  parseGenerateDriftNdjson,
   renderStepSummary,
 } from './annotations.js';
 import { prepareEphemeralGitHubNetrc } from './auth.js';
@@ -131,104 +131,6 @@ function buildWorldFlags(cfg: ActionConfig): string[] {
     flags.push('-I', inc);
   }
   return flags;
-}
-
-export interface GitFileState {
-  xy: string;
-  digest: string;
-}
-
-export function parseGitPorcelainZ(
-  porcelainZStdout: string,
-  workspaceDir: string,
-): Map<string, GitFileState> {
-  const map = new Map<string, GitFileState>();
-  const tokens = porcelainZStdout.split('\0');
-  let i = 0;
-
-  while (i < tokens.length) {
-    const entry = tokens[i];
-    if (!entry || entry.length < 4) {
-      i++;
-      continue;
-    }
-    const xy = entry.slice(0, 2);
-    const repoRelPath = entry.slice(3);
-    // In `git status --porcelain=v1 -z`, renames and copies emit `XY <newPath>\0<oldPath>\0`.
-    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
-      i += 2;
-    } else {
-      i += 1;
-    }
-
-    const fullPath = path.resolve(workspaceDir, repoRelPath);
-    let digest = 'MISSING';
-    try {
-      const st = fs.lstatSync(fullPath);
-      if (st.isSymbolicLink()) {
-        digest = `SYMLINK:${fs.readlinkSync(fullPath)}`;
-      } else if (st.isFile()) {
-        digest = crypto.createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex');
-      } else {
-        digest = `MODE:${st.mode}`;
-      }
-    } catch {
-      digest = 'MISSING';
-    }
-    map.set(repoRelPath.replace(/\\/g, '/'), { xy: xy.trim() || 'M', digest });
-  }
-
-  return map;
-}
-
-async function resolveGitTopLevel(cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
-  const revRes = await execCommand('git', ['rev-parse', '--show-toplevel'], { cwd, env });
-  if (revRes.exitCode !== 0 || revRes.stdout.trim() === '') {
-    throw new Error(
-      `generate: check requires a Git working tree ("git rev-parse --show-toplevel" exited ${revRes.exitCode}): ${revRes.stderr.trim()}`,
-    );
-  }
-  return path.resolve(revRes.stdout.trim());
-}
-
-async function captureGitWorkingTreeSnapshot(
-  gitTopLevel: string,
-  env: NodeJS.ProcessEnv,
-): Promise<Map<string, GitFileState>> {
-  const statusRes = await execCommand(
-    'git',
-    ['status', '--porcelain=v1', '-uall', '-z'],
-    { cwd: gitTopLevel, env },
-  );
-  if (statusRes.exitCode !== 0) {
-    throw new Error(
-      `generate: check requires a Git working tree ("git status" exited ${statusRes.exitCode}): ${statusRes.stderr.trim()}`,
-    );
-  }
-  return parseGitPorcelainZ(statusRes.stdout, gitTopLevel);
-}
-
-export function diffGitSnapshots(
-  before: Map<string, GitFileState>,
-  after: Map<string, GitFileState>,
-): { path: string; status: string }[] {
-  const changed: { path: string; status: string }[] = [];
-  const allPaths = new Set<string>([...before.keys(), ...after.keys()]);
-
-  for (const p of Array.from(allPaths).sort()) {
-    const prev = before.get(p);
-    const curr = after.get(p);
-    if (!prev && curr) {
-      changed.push({ path: p, status: curr.xy });
-    } else if (prev && !curr) {
-      // For example, a pre-existing untracked file removed by `generate.clean: true` or reverted to HEAD.
-      changed.push({ path: p, status: 'D' });
-    } else if (prev && curr && (prev.xy !== curr.xy || prev.digest !== curr.digest)) {
-      changed.push({ path: p, status: curr.xy });
-    }
-  }
-
-  return changed;
 }
 
 export async function runAction(options: RunActionOptions = {}): Promise<RunActionResult> {
@@ -356,7 +258,7 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
           const unformatted = parseFmtUnifiedDiff(fmtRes.stdout);
           for (const item of unformatted) {
             // `pb fmt -d` paths are relative to workingDir (or explicit fmtTargets).
-            const relFile = normalizeWorkspacePath(item.path, workingDir, workspaceDir);
+            const relFile = normalizeWorkspacePath(item.path, workingDir, workspaceDir, [], true);
             error(
               'File is not canonically formatted (run "pb fmt -w")',
               { title: 'pb fmt', file: relFile, line: item.line },
@@ -620,85 +522,81 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
 
       // Stage 5: pb generate (run | check)
       if (cfg.generate !== 'none') {
+        const isCheck = cfg.generate === 'check';
+        const genGroupTitle = isCheck ? 'pb generate --check -d --format json' : 'pb generate';
         await group(
-          `pb generate (${cfg.generate})`,
+          genGroupTitle,
           async () => {
-            const gitTopLevel =
-              cfg.generate === 'check'
-                ? await resolveGitTopLevel(workingDir, childEnv)
-                : undefined;
-            const beforeSnap =
-              cfg.generate === 'check' && gitTopLevel
-                ? await captureGitWorkingTreeSnapshot(gitTopLevel, childEnv)
-                : undefined;
+            const genArgs = ['generate'];
+            if (isCheck) {
+              genArgs.push('--check', '-d', '--format', 'json');
+            }
+            genArgs.push(...buildWorldFlags(cfg));
+            for (const jobName of cfg.jobs) {
+              genArgs.push('--job', jobName);
+            }
+            if (cfg.runner !== '') {
+              genArgs.push('--runner', cfg.runner);
+            }
+            genArgs.push(...cfg.targets);
 
-            const jobList = cfg.jobs.length > 0 ? cfg.jobs : [''];
-            for (const jobName of jobList) {
-              const genArgs = ['generate', ...buildWorldFlags(cfg)];
-              if (jobName !== '') {
-                genArgs.push('--job', jobName);
-              }
-              if (cfg.runner !== '') {
-                genArgs.push('--runner', cfg.runner);
-              }
-              genArgs.push(...cfg.targets);
+            const genRes = await execPb(installed.pbPath, genArgs, {
+              cwd: workingDir,
+              env: childEnv,
+              stdoutStream: isCheck ? undefined : stream,
+              stderrStream: stream,
+            });
 
-              const genRes = await execPb(installed.pbPath, genArgs, {
-                cwd: workingDir,
-                env: childEnv,
-                stdoutStream: stream,
-                stderrStream: stream,
-              });
-              if (genRes.exitCode !== 0) {
-                overallPassed = false;
-                const diagCount = emitStderrCompilerAnnotations(
-                  genRes.stderr,
-                  workingDir,
-                  workspaceDir,
-                  stream,
-                  governed.protoSourceRoots,
-                );
-                if (diagCount === 0) {
-                  error(
-                    genRes.stderr.trim() ||
-                      `pb generate${jobName ? ` --job ${jobName}` : ''} failed`,
-                    { title: 'pb generate' },
-                    stream,
-                  );
-                }
+            if (genRes.exitCode === 0) {
+              if (isCheck) {
                 stages.push({
                   stage: 'generate',
-                  status: 'failed',
+                  status: 'passed',
                   detail:
-                    genRes.stderr.trim().split(/\r?\n/)[0] ||
-                    `Exited with code ${genRes.exitCode}`,
+                    cfg.jobs.length > 0
+                      ? `Generated outputs match disk (job(s): ${cfg.jobs.join(', ')})`
+                      : 'Generated outputs match disk',
                 });
-                return;
+              } else {
+                stages.push({
+                  stage: 'generate',
+                  status: 'passed',
+                  detail:
+                    cfg.jobs.length > 0
+                      ? `Completed job(s): ${cfg.jobs.join(', ')}`
+                      : 'Completed code generation',
+                });
               }
+              return;
             }
 
-            if (cfg.generate === 'check' && beforeSnap && gitTopLevel) {
-              const afterSnap = await captureGitWorkingTreeSnapshot(gitTopLevel, childEnv);
-              const drifted = diffGitSnapshots(beforeSnap, afterSnap);
-
+            overallPassed = false;
+            if (isCheck) {
+              const drifted = parseGenerateDriftNdjson(genRes.stdout);
               if (drifted.length > 0) {
-                overallPassed = false;
-                const diffOut = await execCommand('git', ['diff', '--no-ext-diff'], {
-                  cwd: gitTopLevel,
-                  env: childEnv,
-                });
-                if (diffOut.stdout.trim() !== '') {
-                  info(diffOut.stdout.trimEnd(), stream);
-                }
+                const remediationCmd =
+                  cfg.jobs.length > 0
+                    ? `pb generate ${cfg.jobs.map((j) => `--job ${j}`).join(' ')}`
+                    : 'pb generate';
                 for (const entry of drifted) {
+                  if (entry.diff) {
+                    info(entry.diff.trimEnd(), stream);
+                  } else if (entry.binary) {
+                    info(
+                      `Binary file ${entry.path || entry.abs_path} differs (${entry.kind})`,
+                      stream,
+                    );
+                  }
                   const fileAnnot = normalizeWorkspacePath(
-                    entry.path,
-                    gitTopLevel,
+                    entry.abs_path || entry.path,
+                    workingDir,
                     workspaceDir,
+                    [],
+                    true,
                   );
                   error(
-                    `Generated output is out of date (${entry.status}); run "pb generate" and commit changes`,
-                    { title: 'pb generate', file: fileAnnot },
+                    `Generated output is out of date (${entry.kind}); run "${remediationCmd}" and commit changes`,
+                    { title: 'pb generate', file: fileAnnot, line: entry.line },
                     stream,
                   );
                 }
@@ -709,21 +607,39 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
                 });
                 return;
               }
-              stages.push({
-                stage: 'generate',
-                status: 'passed',
-                detail: 'Generated outputs match committed Git tree',
-              });
-              return;
+              if (genRes.stdout.trim() !== '') {
+                info(genRes.stdout.trimEnd(), stream);
+              }
             }
 
+            const diagCount =
+              genRes.stderr.trim() !== ''
+                ? emitStderrCompilerAnnotations(
+                    genRes.stderr,
+                    workingDir,
+                    workspaceDir,
+                    stream,
+                    governed.protoSourceRoots,
+                  )
+                : 0;
+            const fallbackMsg = genRes.stderr.trim() || (isCheck ? genRes.stdout.trim() : '');
+            if (diagCount === 0) {
+              const jobSuffix =
+                cfg.jobs.length > 0
+                  ? ` ${cfg.jobs.map((j) => `--job ${j}`).join(' ')}`
+                  : '';
+              error(
+                fallbackMsg || `pb generate${jobSuffix} failed`,
+                { title: 'pb generate' },
+                stream,
+              );
+            }
             stages.push({
               stage: 'generate',
-              status: 'passed',
+              status: 'failed',
               detail:
-                cfg.jobs.length > 0
-                  ? `Completed job(s): ${cfg.jobs.join(', ')}`
-                  : 'Completed code generation',
+                fallbackMsg.split(/\r?\n/)[0] ||
+                `Exited with code ${genRes.exitCode}`,
             });
           },
           stream,

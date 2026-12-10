@@ -49,7 +49,7 @@ steps:
   - uses: actions/checkout@v7
   - uses: greatliontech/pb-action@v0
     with:
-      version: v0.14.1
+      version: v0.3.0
       setup-only: true
   - run: pb build --locked -o api.binpb
 ```
@@ -80,7 +80,7 @@ steps:
 
 | Input | Default | Description |
 | :--- | :--- | :--- |
-| `version` | `latest` | `pb` release tag (`v0.14.1` or `latest`). Ignored when `pb-path` is set. |
+| `version` | `latest` | `pb` release tag (`v0.3.0` or `latest`). Ignored when `pb-path` is set. |
 | `pb-path` | `""` | Explicit path (absolute or workspace-relative) to a pre-installed `pb` binary for air-gapped runners. |
 | `setup-only` | `false` | Install `pb` and configure `PBCACHE` without running gate checks. |
 | `working-directory` | `.` | Directory relative to `$GITHUB_WORKSPACE` where `pb` commands run. |
@@ -94,7 +94,7 @@ steps:
 | `test` | `true` | Run `pb test` when `*_test.proto` or `*.test.yaml` rule suites exist (skipped automatically otherwise). |
 | `check` | `true` | Run `pb check --format json` (or `pb lint --format json` when `against: none`) and emit PR annotations. |
 | `against` | `auto` | Breaking baseline: `auto` (PR target branch over HTTPS when `breaking:` is configured in `pb.yaml` without `breaking.against`), `config` (`pb.yaml` only), `none` (`lint` only), or an explicit `<ref>` (`pinned`, `origin/main`, `<repo>.git#<ref>`, `.binpb`). |
-| `generate` | `none` | `none` (skip), `run` (execute `pb generate`), or `check` (execute `pb generate` and fail if tracked or untracked working-tree files change). |
+| `generate` | `none` | `none` (skip), `run` (execute `pb generate`), or `check` (read-only `pb generate --check -d --format json`, annotating drift without modifying files on disk or requiring Git). |
 | `job` | `""` | Optional newline-separated `--job <name>` value(s) for `pb generate`. |
 | `runner` | `""` | Optional `--runner` override (`auto`, `native`, `docker`, `podman`) for `pb generate`. |
 | `token` | `${{ github.token }}` | GitHub token for release downloads and ephemeral HTTPS Git authentication. |
@@ -103,7 +103,7 @@ steps:
 
 | Output | Description |
 | :--- | :--- |
-| `version` | Resolved `pb` version (`v0.14.1`). |
+| `version` | Resolved `pb` version (`v0.3.0`). |
 | `pb-path` | Absolute path to the `pb` executable. |
 | `cache-hit` | `'true'` on exact primary `PBCACHE` cache hit, else `'false'`. |
 | `errors-count` | Number of `error`-severity findings reported by `pb check` / `pb lint`. |

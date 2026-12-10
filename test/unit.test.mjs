@@ -12,6 +12,7 @@ import {
   normalizeWorkspacePath,
   parseCheckNdjson,
   parseFmtUnifiedDiff,
+  parseGenerateDriftNdjson,
   renderStepSummary,
 } from '../out/annotations.js';
 import { netrcContainsMachine, prepareEphemeralGitHubNetrc } from '../out/auth.js';
@@ -55,7 +56,7 @@ import {
   sha256Buffer,
   shouldAttachTokenToReleaseApi,
 } from '../out/install.js';
-import { diffGitSnapshots, parseActionConfig, parseGitPorcelainZ } from '../out/runner.js';
+import { parseActionConfig, runAction } from '../out/runner.js';
 
 function captureStream() {
   const chunks = [];
@@ -229,10 +230,10 @@ describe('install, GHE token isolation, redirect safety, and checksums', () => {
     assert.throws(() => mapPlatform('freebsd', 'x64'), /Unsupported runner OS/);
     assert.throws(() => mapPlatform('linux', 'ia32'), /Unsupported runner architecture/);
 
-    assert.deepEqual(normalizeRequestedVersion('0.14.1'), { isLatest: false, tag: 'v0.14.1' });
+    assert.deepEqual(normalizeRequestedVersion('0.3.0'), { isLatest: false, tag: 'v0.3.0' });
     assert.deepEqual(normalizeRequestedVersion('latest'), { isLatest: true, tag: 'latest' });
-    assert.equal(extractCleanSemver('v0.14.1'), '0.14.1');
-    assert.throws(() => extractCleanSemver('../v0.14.1'), /Refusing/);
+    assert.equal(extractCleanSemver('v0.3.0'), '0.3.0');
+    assert.throws(() => extractCleanSemver('../v0.3.0'), /Refusing/);
     assert.throws(() => normalizeRequestedVersion('v1.0.0/../../bin'), /Invalid pb version/);
 
     // GHE token isolation: never attach a GHE GITHUB_TOKEN to https://api.github.com
@@ -290,7 +291,7 @@ describe('install, GHE token isolation, redirect safety, and checksums', () => {
 
   it('downloads via authenticated API, strips Authorization across cross-origin redirects, verifies SHA-256, and reuses tool cache', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-action-install-'));
-    const fakeBin = Buffer.from('#!/bin/sh\necho "pb v0.14.1"\n', 'utf8');
+    const fakeBin = Buffer.from('#!/bin/sh\necho "pb v0.3.0"\n', 'utf8');
     const goodDigest = sha256Buffer(fakeBin);
     let apiHits = 0;
     let blobSawAuthHeader = false;
@@ -328,11 +329,11 @@ describe('install, GHE token isolation, redirect safety, and checksums', () => {
       }
       const apiPort = apiServer.address().port;
       const apiBase = `http://127.0.0.1:${apiPort}`;
-      if (req.url === '/repos/greatliontech/pb/releases/tags/v0.14.1') {
+      if (req.url === '/repos/greatliontech/pb/releases/tags/v0.3.0') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
-            tag_name: 'v0.14.1',
+            tag_name: 'v0.3.0',
             assets: [
               { name: 'pb-linux-amd64', url: `${apiBase}/assets/1` },
               { name: 'checksums.txt', url: `${apiBase}/assets/2` },
@@ -373,7 +374,7 @@ describe('install, GHE token isolation, redirect safety, and checksums', () => {
       await assert.rejects(
         () =>
           resolveAndInstallPb({
-            version: 'v0.14.1',
+            version: 'v0.3.0',
             token: 'secret-gh-token',
             env,
             platform: 'linux',
@@ -383,11 +384,11 @@ describe('install, GHE token isolation, redirect safety, and checksums', () => {
           }),
         /SHA-256 mismatch/,
       );
-      assert.equal(fs.existsSync(path.join(toolCache, 'pb', '0.14.1', 'x64', 'pb')), false);
+      assert.equal(fs.existsSync(path.join(toolCache, 'pb', '0.3.0', 'x64', 'pb')), false);
 
       corruptChecksum = false;
       const installed = await resolveAndInstallPb({
-        version: 'v0.14.1',
+        version: 'v0.3.0',
         token: 'secret-gh-token',
         env,
         platform: 'linux',
@@ -396,12 +397,12 @@ describe('install, GHE token isolation, redirect safety, and checksums', () => {
         logStream: log.stream,
       });
       assert.equal(blobSawAuthHeader, false);
-      assert.equal(installed.version, 'v0.14.1');
+      assert.equal(installed.version, 'v0.3.0');
       assert.equal(fs.existsSync(installed.pbPath), true);
 
       const hitsBefore = apiHits;
       const cached = await resolveAndInstallPb({
-        version: 'v0.14.1',
+        version: 'v0.3.0',
         token: 'secret-gh-token',
         env,
         platform: 'linux',
@@ -575,11 +576,9 @@ describe('baseline resolution, YAML scanning, rule-test detection, and fmt targe
     const nestedParamsYaml = [
       'module: github.com/acme/orders',
       'root: proto',
+      'rulesets:',
+      '  buf: github.com/greatliontech/buf-rules@v0.3.0',
       'breaking:',
-      '  rulesets:',
-      '    - path: github.com/greatliontech/buf-rules',
-      '      version: v0.3.0',
-      '      alias: buf',
       '  params:',
       '    buf:CUSTOM_RULE:',
       '      against: something',
@@ -723,7 +722,7 @@ describe('baseline resolution, YAML scanning, rule-test detection, and fmt targe
   });
 });
 
-describe('annotations, root/workspace/include path resolution, multi-line spans, fmt a/ b/ dirs, and git porcelain -z', () => {
+describe('annotations, root/workspace/include path resolution, multi-line spans, and unified diff parsing', () => {
   it('resolves root: proto, pb.work, -I, and subdirectory working-directory paths, omits col on multi-line spans, and preserves a/ b/ fmt paths', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-action-annot-'));
     try {
@@ -831,6 +830,7 @@ describe('annotations, root/workspace/include path resolution, multi-line spans,
         '@@ -3,2 +3,2 @@',
         '-message  A {}',
         '+message A {}',
+        ' message Tail {}',
         '--- b/v1/item.proto',
         '+++ b/v1/item.proto',
         '@@ -5 +5 @@',
@@ -842,33 +842,512 @@ describe('annotations, root/workspace/include path resolution, multi-line spans,
         { path: 'b/v1/item.proto', line: 5 },
       ]);
 
-      // 6. NUL-delimited `git status --porcelain=v1 -uall -z` handles spaces, renames, and untracked mutations/deletions
-      const spaceFile = path.join(ws, 'gen', 'my file.pb.go');
-      fs.mkdirSync(path.dirname(spaceFile), { recursive: true });
-      fs.writeFileSync(spaceFile, 'v1\n');
-      const beforeSnap = parseGitPorcelainZ('?? gen/my file.pb.go\0', ws);
-
-      // Overwriting the pre-existing untracked file changes its digest -> detected!
-      fs.writeFileSync(spaceFile, 'v2\n');
-      const afterModifiedSnap = parseGitPorcelainZ('?? gen/my file.pb.go\0', ws);
-      assert.deepEqual(diffGitSnapshots(beforeSnap, afterModifiedSnap), [
-        { path: 'gen/my file.pb.go', status: '??' },
-      ]);
-
-      // Deleting the pre-existing untracked file (e.g. `generate.clean: true`) -> detected!
-      fs.rmSync(spaceFile);
-      const afterDeletedSnap = parseGitPorcelainZ('', ws);
-      assert.deepEqual(diffGitSnapshots(beforeSnap, afterDeletedSnap), [
-        { path: 'gen/my file.pb.go', status: 'D' },
-      ]);
-
       const md = renderStepSummary(
-        'v0.14.1',
+        'v0.3.0',
         [{ stage: 'check', status: 'failed', detail: '1 error | details' }],
         1,
         0,
       );
       assert.match(md, /\| `check` \| \*\*Failed\*\* \| 1 error \\\| details \|/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('parses pb fmt diffs hunk-awarely (spoofing, multi-hunk, CRLF, truncated resync, whitespace, leaf symlinks)', () => {
+    const spoofedFmtDiff = [
+      '--- proto/spoofable.proto',
+      '+++ proto/spoofable.proto',
+      '@@ -4,5 +4,5 @@',
+      ' // context',
+      '--- fake/spoofed.proto',
+      '+++ fake/spoofed.proto',
+      '-@@ -99,1 +99,1 @@',
+      '+@@ -99,1 +99,1 @@',
+      '--- another/spoof.proto',
+      '+++ another/spoof.proto',
+      ' // tail',
+      '\\ No newline at end of file',
+      '@@ -20,2 +20,2 @@',
+      '-message  Old {}',
+      '+message Old {}',
+      ' // end',
+      // Negative controls (mismatched / /dev/null headers ignored)
+      '--- /dev/null',
+      '+++ proto/created.proto',
+      '--- proto/left.proto',
+      '+++ proto/right.proto',
+      // Truncated hunk (`oldRem === 0 && newRem > 0`) still resynchronizes on next file header
+      '--- proto/truncated.proto',
+      '+++ proto/truncated.proto',
+      '@@ -1,1 +1,2 @@',
+      '-old',
+      '+new1',
+      '--- proto/next.proto',
+      '+++ proto/next.proto',
+      '@@ -8 +8 @@',
+      '-message  B {}',
+      '+message B {}',
+    ].join('\r\n');
+
+    assert.deepEqual(parseFmtUnifiedDiff(spoofedFmtDiff), [
+      { path: 'proto/spoofable.proto', line: 4 },
+      { path: 'proto/truncated.proto', line: 1 },
+      { path: 'proto/next.proto', line: 8 },
+    ]);
+
+    // Leading/trailing whitespace and leaf symlinks are preserved when normalizeWorkspacePath runs with preserveWhitespace
+    const wsSpace = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-action-spacepath-'));
+    try {
+      const realWs = fs.realpathSync.native(wsSpace);
+      const sub = path.join(realWs, 'sub');
+      fs.mkdirSync(path.join(sub, 'gen'), { recursive: true });
+      fs.writeFileSync(path.join(sub, 'gen', 'stale.txt '), 'bye\n');
+      assert.equal(normalizeWorkspacePath(' lead.txt', sub, realWs, [], true), 'sub/ lead.txt');
+      assert.equal(
+        normalizeWorkspacePath('gen/stale.txt ', sub, realWs, [], true),
+        'sub/gen/stale.txt ',
+      );
+
+      if (process.platform !== 'win32') {
+        const otherDir = path.join(realWs, 'sub', 'other');
+        fs.mkdirSync(otherDir, { recursive: true });
+        const inWsTarget = path.join(otherDir, 'target.txt');
+        fs.writeFileSync(inWsTarget, 'target\n');
+        const outWsTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-action-symlink-out-'));
+        try {
+          const outTarget = path.join(outWsTmp, 'outside.txt');
+          fs.writeFileSync(outTarget, 'outside\n');
+          fs.symlinkSync(inWsTarget, path.join(sub, 'gen', 'in_link'));
+          fs.symlinkSync(outTarget, path.join(sub, 'gen', 'out_link'));
+          fs.symlinkSync(path.join(outWsTmp, 'missing_target'), path.join(sub, 'gen', 'dangling_link'));
+
+          assert.equal(normalizeWorkspacePath('gen/in_link', sub, realWs, [], true), 'sub/gen/in_link');
+          assert.equal(normalizeWorkspacePath('gen/out_link', sub, realWs, [], true), 'sub/gen/out_link');
+          assert.equal(
+            normalizeWorkspacePath('gen/dangling_link', sub, realWs, [], true),
+            'sub/gen/dangling_link',
+          );
+        } finally {
+          fs.rmSync(outWsTmp, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      fs.rmSync(wsSpace, { recursive: true, force: true });
+    }
+  });
+
+  it('parses pb generate --check -d --format json NDJSON exhaustively (modified, missing, extra, binary, malformed/negative controls)', () => {
+    const ndjson = [
+      JSON.stringify({
+        path: 'gen/order.pb.go',
+        abs_path: '/ws/apis/orders/gen/order.pb.go',
+        kind: 'modified',
+        binary: false,
+        line: 12,
+        diff: '--- gen/order.pb.go\n+++ gen/order.pb.go\n@@ -12 +12 @@\n-old\n+new\n',
+      }),
+      JSON.stringify({
+        path: 'gen/new file.pb.go',
+        abs_path: '/ws/apis/orders/gen/new file.pb.go',
+        kind: 'missing',
+        binary: false,
+        diff: '--- /dev/null\n+++ gen/new file.pb.go\n@@ -0,0 +1 @@\n+hello\n',
+      }),
+      JSON.stringify({
+        path: 'gen/a and b.bin',
+        abs_path: '/ws/apis/orders/gen/a and b.bin',
+        kind: 'extra',
+        binary: true,
+      }),
+      // Fallback when only `path` is present, and non-positive/float line values omitted
+      JSON.stringify({
+        path: 'gen/empty.txt',
+        kind: 'missing',
+        binary: false,
+        line: 0,
+      }),
+      JSON.stringify({
+        path: 'gen/float_line.txt',
+        abs_path: '/ws/gen/float_line.txt',
+        kind: 'modified',
+        binary: false,
+        line: 2.5,
+      }),
+      // Negative controls: malformed JSON, unknown kind, missing both path & abs_path, primitive values
+      'not valid json',
+      'null',
+      '42',
+      JSON.stringify({ path: 'x', kind: 'unknown', binary: false }),
+      JSON.stringify({ kind: 'modified', binary: false }),
+      '',
+    ].join('\r\n');
+
+    assert.deepEqual(parseGenerateDriftNdjson(ndjson), [
+      {
+        path: 'gen/order.pb.go',
+        abs_path: '/ws/apis/orders/gen/order.pb.go',
+        kind: 'modified',
+        binary: false,
+        line: 12,
+        diff: '--- gen/order.pb.go\n+++ gen/order.pb.go\n@@ -12 +12 @@\n-old\n+new\n',
+      },
+      {
+        path: 'gen/new file.pb.go',
+        abs_path: '/ws/apis/orders/gen/new file.pb.go',
+        kind: 'missing',
+        binary: false,
+        diff: '--- /dev/null\n+++ gen/new file.pb.go\n@@ -0,0 +1 @@\n+hello\n',
+      },
+      {
+        path: 'gen/a and b.bin',
+        abs_path: '/ws/apis/orders/gen/a and b.bin',
+        kind: 'extra',
+        binary: true,
+      },
+      {
+        path: 'gen/empty.txt',
+        abs_path: '',
+        kind: 'missing',
+        binary: false,
+      },
+      {
+        path: 'gen/float_line.txt',
+        abs_path: '/ws/gen/float_line.txt',
+        kind: 'modified',
+        binary: false,
+      },
+    ]);
+  });
+
+  it('invokes pb generate (check with --format json and run) once with repeatable --job flags in non-Git workspaces and handles drift, compiler diagnostics, and plain/empty stderr', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-action-genstage-'));
+    try {
+      const ws = fs.realpathSync.native(tmp);
+      const subDir = path.join(ws, 'apis', 'orders');
+      const protoSub = path.join(subDir, 'proto');
+      fs.mkdirSync(protoSub, { recursive: true });
+      fs.writeFileSync(path.join(subDir, 'pb.yaml'), 'module: github.com/acme/orders\nroot: proto\n');
+
+      // Pre-seed RUNNER_TOOL_CACHE so this unit test runs hermetically without a live pb binary or network.
+      const toolCache = path.join(ws, '.toolcache');
+      const binName = process.platform === 'win32' ? 'pb.exe' : 'pb';
+      const cachedDir = path.join(toolCache, 'pb', '0.3.0', process.arch);
+      fs.mkdirSync(cachedDir, { recursive: true });
+      fs.writeFileSync(path.join(cachedDir, binName), 'stub\n');
+
+      const wsPosix = ws.split(path.sep).join('/');
+      const calls = [];
+      let nextRes = {
+        exitCode: 1,
+        stdout: [
+          JSON.stringify({
+            path: 'gen/order.pb.go',
+            abs_path: `${wsPosix}/apis/orders/gen/order.pb.go`,
+            kind: 'modified',
+            binary: false,
+            line: 12,
+            diff: '--- gen/order.pb.go\n+++ gen/order.pb.go\n@@ -12 +12 @@\n-old\n+new\n',
+          }),
+          JSON.stringify({
+            path: 'gen/new file.pb.go',
+            abs_path: `${wsPosix}/apis/orders/gen/new file.pb.go`,
+            kind: 'missing',
+            binary: false,
+            diff: '--- /dev/null\n+++ gen/new file.pb.go\n@@ -0,0 +1 @@\n+hello\n',
+          }),
+          JSON.stringify({
+            path: 'gen/a and b.bin',
+            abs_path: `${wsPosix}/apis/orders/gen/a and b.bin`,
+            kind: 'extra',
+            binary: true,
+          }),
+        ].join('\n'),
+        stderr: '',
+      };
+
+      const mockExecPb = async (_cmd, args, opts) => {
+        calls.push({ args, cwd: opts?.cwd, hasStdoutStream: Boolean(opts?.stdoutStream) });
+        return nextRes;
+      };
+
+      // 1. Running generate: check from subdirectory `apis/orders/proto` inside a NON-GIT workspace!
+      const log1 = captureStream();
+      const res1 = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders/proto',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'check',
+          INPUT_JOB: 'go\nts',
+          INPUT_RUNNER: 'native',
+          INPUT_TARGETS: 'order.proto',
+        },
+        cwd: ws,
+        logStream: log1.stream,
+        execPbImpl: mockExecPb,
+      });
+
+      assert.equal(res1.passed, false);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].hasStdoutStream, false);
+      assert.deepEqual(calls[0].args, [
+        'generate',
+        '--check',
+        '-d',
+        '--format',
+        'json',
+        '--locked',
+        '--job',
+        'go',
+        '--job',
+        'ts',
+        '--runner',
+        'native',
+        'order.proto',
+      ]);
+
+      const out1 = log1.read();
+      // Raw JSON should not be echoed directly; human-readable diffs and binary summary should appear in logs.
+      assert.doesNotMatch(out1, /"abs_path"/);
+      assert.match(out1, /--- gen\/order\.pb\.go/);
+      assert.match(out1, /Binary file gen\/a and b\.bin differs \(extra\)/);
+      assert.match(
+        out1,
+        /::error title=pb generate,file=apis\/orders\/gen\/order\.pb\.go,line=12::Generated output is out of date \(modified\); run "pb generate --job go --job ts" and commit changes/,
+      );
+      assert.match(
+        out1,
+        /::error title=pb generate,file=apis\/orders\/gen\/new file\.pb\.go::Generated output is out of date \(missing\); run "pb generate --job go --job ts" and commit changes/,
+      );
+      assert.match(
+        out1,
+        /::error title=pb generate,file=apis\/orders\/gen\/a and b\.bin::Generated output is out of date \(extra\); run "pb generate --job go --job ts" and commit changes/,
+      );
+
+      // 2. Non-drift failure with file:line:col compiler diagnostic on stderr (diagCount > 0)
+      calls.length = 0;
+      nextRes = {
+        exitCode: 1,
+        stdout: '',
+        stderr: 'pb: pb.yaml:5:1: unknown job "missing"\n',
+      };
+      const log2 = captureStream();
+      const res2 = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'check',
+          INPUT_JOB: 'missing',
+        },
+        cwd: ws,
+        logStream: log2.stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(res2.passed, false);
+      assert.match(
+        log2.read(),
+        /::error title=pb,file=apis\/orders\/pb\.yaml,line=5,col=1::unknown job "missing"/,
+      );
+
+      // 3. Non-drift failure with plain stderr (diagCount === 0) and empty stderr fallback
+      calls.length = 0;
+      nextRes = {
+        exitCode: 1,
+        stdout: '',
+        stderr: 'pb: config error: generate.jobs.missing is not defined in active project\n',
+      };
+      const log3 = captureStream();
+      const res3 = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'check',
+          INPUT_JOB: 'missing',
+        },
+        cwd: ws,
+        logStream: log3.stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(res3.passed, false);
+      assert.match(
+        log3.read(),
+        /::error title=pb generate::pb: config error: generate\.jobs\.missing is not defined in active project/,
+      );
+
+      nextRes = { exitCode: 2, stdout: '', stderr: '' };
+      const log4 = captureStream();
+      const res4 = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'check',
+          INPUT_JOB: 'missing',
+        },
+        cwd: ws,
+        logStream: log4.stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(res4.passed, false);
+      assert.match(log4.read(), /::error title=pb generate::pb generate --job missing failed/);
+      assert.equal(res4.stages[0].detail, 'Exited with code 2');
+
+      // 3b. Non-drift failure with unrecognized stdout surfaces suppressed stdout via standalone log line
+      //     (both when stderr is empty and when stderr is also present)
+      nextRes = { exitCode: 1, stdout: 'unexpected wrapper output\nline two\n', stderr: '' };
+      const log4b = captureStream();
+      const res4b = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'check',
+        },
+        cwd: ws,
+        logStream: log4b.stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(res4b.passed, false);
+      assert.match(log4b.read(), /^unexpected wrapper output\r?\nline two$/m);
+      assert.match(log4b.read(), /::error title=pb generate::unexpected wrapper output%0Aline two/);
+      assert.equal(res4b.stages[0].detail, 'unexpected wrapper output');
+
+      nextRes = { exitCode: 1, stdout: 'suppressed stdout detail\n', stderr: 'pb: fatal error\n' };
+      const log4c = captureStream();
+      const res4c = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'check',
+        },
+        cwd: ws,
+        logStream: log4c.stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(res4c.passed, false);
+      assert.match(log4c.read(), /^suppressed stdout detail$/m);
+      assert.match(log4c.read(), /::error title=pb generate::pb: fatal error/);
+      assert.equal(res4c.stages[0].detail, 'pb: fatal error');
+
+      // 4. `generate: run` (passing without jobs, passing with multiple jobs, and failing)
+      calls.length = 0;
+      nextRes = { exitCode: 0, stdout: '', stderr: '' };
+      const runDefaultRes = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'run',
+        },
+        cwd: ws,
+        logStream: captureStream().stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(runDefaultRes.passed, true);
+      assert.equal(calls[0].hasStdoutStream, true);
+      assert.deepEqual(calls[0].args, ['generate', '--locked']);
+      assert.deepEqual(runDefaultRes.stages[0], {
+        stage: 'generate',
+        status: 'passed',
+        detail: 'Completed code generation',
+      });
+
+      calls.length = 0;
+      const runJobsRes = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'run',
+          INPUT_JOB: 'go\nts',
+          INPUT_LOCKED: 'false',
+        },
+        cwd: ws,
+        logStream: captureStream().stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(runJobsRes.passed, true);
+      assert.deepEqual(calls[0].args, ['generate', '--job', 'go', '--job', 'ts']);
+      assert.deepEqual(runJobsRes.stages[0], {
+        stage: 'generate',
+        status: 'passed',
+        detail: 'Completed job(s): go, ts',
+      });
+
+      nextRes = { exitCode: 1, stdout: '', stderr: 'pb: plugin crashed\n' };
+      const runFailLog = captureStream();
+      const runFailRes = await runAction({
+        env: {
+          GITHUB_WORKSPACE: ws,
+          RUNNER_TOOL_CACHE: toolCache,
+          INPUT_VERSION: 'v0.3.0',
+          'INPUT_WORKING-DIRECTORY': 'apis/orders',
+          INPUT_CACHE: 'false',
+          INPUT_FMT: 'false',
+          'INPUT_VERIFY-DEPS': 'false',
+          INPUT_TEST: 'false',
+          INPUT_CHECK: 'false',
+          INPUT_GENERATE: 'run',
+        },
+        cwd: ws,
+        logStream: runFailLog.stream,
+        execPbImpl: mockExecPb,
+      });
+      assert.equal(runFailRes.passed, false);
+      assert.match(runFailLog.read(), /::error title=pb generate::pb: plugin crashed/);
+      assert.equal(runFailRes.stages[0].detail, 'pb: plugin crashed');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
