@@ -28,7 +28,7 @@ jobs:
 By default, `pb-action`:
 1. Downloads `pb` for the runner OS/architecture, verifies its SHA-256 against `checksums.txt`, and caches the binary in `RUNNER_TOOL_CACHE`.
 2. Configures `PBCACHE` and restores/saves module archives, Well-Known Types, external CEL rulesets, OCI plugin layers, and provenance carriers via GitHub Actions Cache.
-3. Runs `pb fmt --check -d`, `pb dep tidy --locked` + `pb dep download --locked` + `pb dep verify` (when `pb.yaml` or `pb.work` is present), `pb test --locked` (automatically skipped when no `*_test.proto` or `*.test.yaml` rule suites exist), and `pb check --locked --format json` — automatically comparing pull requests against the target branch (`<server>/<repo>.git#refs/heads/<base_ref>`) in-process via `git-go` even on `fetch-depth: 1` shallow clones whenever `breaking:` is configured in `pb.yaml` without an explicit `breaking.against`.
+3. Runs `pb fmt --check -d`, `pb dep tidy --locked` + `pb dep download --locked` + `pb dep verify` (when `pb.yaml` or `pb.work` is present), `pb test --locked` (automatically skipped when no `*_test.proto` or `*.test.yaml` rule suites exist), and `pb check --locked --format json`. On pull requests, it automatically compares against the target branch (`<server>/<repo>.git#refs/heads/<base_ref>`) in-process via `git-go` even on `fetch-depth: 1` shallow clones whenever `breaking:` is configured in `pb.yaml` without an explicit `breaking.against`.
 
 ### 2. Verify Committed Generated Code (`generate: check`)
 
